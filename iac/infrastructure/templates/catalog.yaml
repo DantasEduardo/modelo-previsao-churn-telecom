@@ -1,0 +1,222 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Glue Data Catalog database and external Parquet tables for Telco churn SOR/SOT data.
+
+Parameters:
+  DataBucketName:
+    Type: String
+    Description: S3 bucket created by FoundationStack.
+
+  DatabaseName:
+    Type: String
+    Default: telco_customer_churn
+    AllowedPattern: '^[a-z0-9_]+$'
+
+  SorTableName:
+    Type: String
+    Default: tb_telco_customer_churn_sor
+    AllowedPattern: '^[a-z0-9_]+$'
+
+  SotTableName:
+    Type: String
+    Default: tb_telco_customer_churn_sot
+    AllowedPattern: '^[a-z0-9_]+$'
+
+Resources:
+  TelcoDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Ref DatabaseName
+        Description: Data Catalog for Telco customer churn data.
+
+  TelcoSorTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref TelcoDatabase
+      TableInput:
+        Name: !Ref SorTableName
+        Description: Raw SOR representation preserving the source Excel column names.
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          EXTERNAL: 'TRUE'
+          classification: parquet
+        StorageDescriptor:
+          Location: !Sub 's3://${DataBucketName}/datatelco_customer_churn/sor/'
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          Compressed: false
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+            Parameters:
+              serialization.format: '1'
+          Columns:
+            - Name: CustomerID
+              Type: string
+            - Name: Count
+              Type: bigint
+            - Name: Country
+              Type: string
+            - Name: State
+              Type: string
+            - Name: City
+              Type: string
+            - Name: Zip Code
+              Type: string
+            - Name: Lat Long
+              Type: string
+            - Name: Latitude
+              Type: double
+            - Name: Longitude
+              Type: double
+            - Name: Gender
+              Type: string
+            - Name: Senior Citizen
+              Type: bigint
+            - Name: Partner
+              Type: string
+            - Name: Dependents
+              Type: string
+            - Name: Tenure Months
+              Type: bigint
+            - Name: Phone Service
+              Type: string
+            - Name: Multiple Lines
+              Type: string
+            - Name: Internet Service
+              Type: string
+            - Name: Online Security
+              Type: string
+            - Name: Online Backup
+              Type: string
+            - Name: Device Protection
+              Type: string
+            - Name: Tech Support
+              Type: string
+            - Name: Streaming TV
+              Type: string
+            - Name: Streaming Movies
+              Type: string
+            - Name: Contract
+              Type: string
+            - Name: Paperless Billing
+              Type: string
+            - Name: Payment Method
+              Type: string
+            - Name: Monthly Charges
+              Type: double
+            - Name: Total Charges
+              Type: double
+            - Name: Churn Label
+              Type: string
+            - Name: Churn Value
+              Type: bigint
+            - Name: Churn Score
+              Type: bigint
+            - Name: CLTV
+              Type: bigint
+            - Name: Churn Reason
+              Type: string
+
+  TelcoSotTable:
+    Type: AWS::Glue::Table
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseName: !Ref TelcoDatabase
+      TableInput:
+        Name: !Ref SotTableName
+        Description: Standardized SOT representation with normalized snake_case column names.
+        TableType: EXTERNAL_TABLE
+        Parameters:
+          EXTERNAL: 'TRUE'
+          classification: parquet
+        StorageDescriptor:
+          Location: !Sub 's3://${DataBucketName}/data/telco_customer_churn/sot/'
+          InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
+          OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
+          Compressed: false
+          SerdeInfo:
+            SerializationLibrary: org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe
+            Parameters:
+              serialization.format: '1'
+          Columns:
+            - Name: customer_id
+              Type: string
+            - Name: count
+              Type: bigint
+            - Name: country
+              Type: string
+            - Name: state
+              Type: string
+            - Name: city
+              Type: string
+            - Name: zip_code
+              Type: string
+            - Name: lat_long
+              Type: string
+            - Name: latitude
+              Type: double
+            - Name: longitude
+              Type: double
+            - Name: gender
+              Type: string
+            - Name: senior_citizen
+              Type: bigint
+            - Name: partner
+              Type: string
+            - Name: dependents
+              Type: string
+            - Name: tenure_months
+              Type: bigint
+            - Name: phone_service
+              Type: string
+            - Name: multiple_lines
+              Type: string
+            - Name: internet_service
+              Type: string
+            - Name: online_security
+              Type: string
+            - Name: online_backup
+              Type: string
+            - Name: device_protection
+              Type: string
+            - Name: tech_support
+              Type: string
+            - Name: streaming_tv
+              Type: string
+            - Name: streaming_movies
+              Type: string
+            - Name: contract
+              Type: string
+            - Name: paperless_billing
+              Type: string
+            - Name: payment_method
+              Type: string
+            - Name: monthly_charges
+              Type: double
+            - Name: total_charges
+              Type: double
+            - Name: churn_label
+              Type: string
+            - Name: churn_value
+              Type: bigint
+            - Name: churn_score
+              Type: bigint
+            - Name: cltv
+              Type: bigint
+            - Name: churn_reason
+              Type: string
+
+Outputs:
+  GlueDatabaseName:
+    Description: Glue database name.
+    Value: !Ref TelcoDatabase
+
+  SorTableName:
+    Description: SOR table name.
+    Value: !Ref SorTableName
+
+  SotTableName:
+    Description: SOT table name.
+    Value: !Ref SotTableName
