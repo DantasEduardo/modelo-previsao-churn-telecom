@@ -112,4 +112,4 @@ class TelcoCustomerChurnIngestion(BaseIngestion):
             raise ValueError("CustomerID contém duplicidades.")
 
     def s3_key(self) -> tuple:
-        return "data/telco_customer_churn/sor/telco_customer_churn_sot.parquet", "data/telco_customer_churn/sot/telco_customer_churn_sot.parquet" 
+        return "data/telco_customer_churn/sor/telco_customer_churn_sor.parquet", "data/telco_customer_churn/sot/telco_customer_churn_sot.parquet" 

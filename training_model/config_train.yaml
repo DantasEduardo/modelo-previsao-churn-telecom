@@ -1,0 +1,81 @@
+run:
+  name: churn-telecom          # prefixo dos nomes no S3 e no SageMaker 
+  output_dir: artifacts
+
+data:
+  source:
+    type: glue
+    database: telco_customer_churn          # database no Glue Catalog
+    table: tb_telco_customer_churn_sot      # tabela no Glue Catalog
+    method: s3_parquet                          # athena | s3_parquet
+    # athena:
+    #   workgroup: primary
+    #   output_location: "s3://rm379519-temp/Unsaved/"
+    where: null                    # filtro SQL opcional (apenas com method=athena)
+    limit: null
+  target:
+    column: churn_value
+    positive_values: [1]
+  features:
+    numeric: [tenure_months, monthly_charges, total_charges]
+    categorical:
+      - gender
+      - senior_citizen
+      - partner
+      - dependents
+      - phone_service
+      - multiple_lines
+      - internet_service
+      - online_security
+      - online_backup
+      - device_protection
+      - tech_support
+      - streaming_tv
+      - streaming_movies
+      - contract
+      - paperless_billing
+      - payment_method
+  split:
+    test_size: 0.2
+  guards:
+    min_rows: 1000
+    forbidden_feature_patterns: [churn, cltv]   # bloqueia colunas com cara de vazamento (churn_score, churn_reason, cltv...)
+
+model:
+  type: logistic_regression
+  params:
+    C: 0.3974
+    max_iter: 5000
+  preprocessing:
+    numeric:
+      transform: spline            # passthrough | standard | quantile | spline
+      impute: {strategy: constant, fill_value: 0, add_indicator: false}
+      spline: {n_knots: 8, degree: 3}
+
+evaluation:
+  cv: {enabled: true, n_splits: 5, n_repeats: 1}
+  recall_floor: 0.80
+  gates:                           # reprovou -> exit code 2 e NADA é enviado à AWS
+    min_roc_auc: 0.80
+    min_average_precision: 0.60
+    max_ece: 0.05
+  refit_on_all_data: false         # true: o modelo publicado é retreinado com 100% dos dados (as métricas continuam as do teste)
+
+aws:
+  enabled: true
+  region: "us-east-1"
+  s3:
+    bucket: "rm379519-temp"
+    prefix: models/churn
+    sse: AES256                    # AES256 | aws:kms (exige kms_key_id)
+    kms_key_id: null
+  sagemaker:
+    register: true                 # cria o recurso Model do SageMaker
+    role_arn: "arn:aws:iam::527277520700:role/LabRole"
+    image_uri: "527277520700.dkr.ecr.us-east-1.amazonaws.com/telco-customer-churn"   # imagem de inferência (deve ter a MESMA versão do scikit-learn do treino)
+    environment: {}
+    tags:
+      Team: dados-ml
+
+package:
+  extra_files: {}                 # ex.: {src/inference.py: code/inference.py} para containers que exigem script de inferência

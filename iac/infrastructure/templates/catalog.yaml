@@ -43,7 +43,7 @@ Resources:
           EXTERNAL: 'TRUE'
           classification: parquet
         StorageDescriptor:
-          Location: !Sub 's3://${DataBucketName}/datatelco_customer_churn/sor/'
+          Location: !Sub 's3://${DataBucketName}/data/telco_customer_churn/sor/'
           InputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat
           OutputFormat: org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat
           Compressed: false
@@ -63,7 +63,7 @@ Resources:
             - Name: City
               Type: string
             - Name: Zip Code
-              Type: string
+              Type: bigint
             - Name: Lat Long
               Type: string
             - Name: Latitude
@@ -73,7 +73,7 @@ Resources:
             - Name: Gender
               Type: string
             - Name: Senior Citizen
-              Type: bigint
+              Type: string
             - Name: Partner
               Type: string
             - Name: Dependents
@@ -107,7 +107,7 @@ Resources:
             - Name: Monthly Charges
               Type: double
             - Name: Total Charges
-              Type: double
+              Type: string
             - Name: Churn Label
               Type: string
             - Name: Churn Value
@@ -150,7 +150,7 @@ Resources:
             - Name: state
               Type: string
             - Name: city
-              Type: string
+              Type: bigint
             - Name: zip_code
               Type: string
             - Name: lat_long
@@ -162,7 +162,7 @@ Resources:
             - Name: gender
               Type: string
             - Name: senior_citizen
-              Type: bigint
+              Type: string
             - Name: partner
               Type: string
             - Name: dependents
