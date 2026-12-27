@@ -1,0 +1,131 @@
+
+name: Develop - Tests, IaC and Release PR
+
+on:
+  pull_request:
+    branches:
+      - develop
+    types:
+      - closed
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: develop-release-preparation
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    name: Unit tests
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest
+
+      - name: Run unit tests
+        run: pytest -q
+
+  iac:
+    name: Deploy IaC
+    needs: tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout develop
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Execute IaC
+        env:
+          IAC_DEPLOY_COMMAND: ${{ vars.IAC_DEPLOY_COMMAND }}
+        run: |
+          if [ -z "$IAC_DEPLOY_COMMAND" ]; then
+            echo "::error::Configure IAC_DEPLOY_COMMAND."
+            exit 1
+          fi
+
+          bash -lc "$IAC_DEPLOY_COMMAND"
+
+  release:
+    name: Create release branch and PR
+    needs: [tests, iac]
+    if: ${{ needs.tests.result == 'success' && needs.iac.result == 'success' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Create release branch
+        id: branch
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          DATE="$(date -u +'%Y.%m.%d')"
+
+          RELEASE_BRANCH="release/${DATE}-${SHORT_SHA}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git switch -c "$RELEASE_BRANCH"
+          git push origin "$RELEASE_BRANCH"
+
+          echo "branch=$RELEASE_BRANCH" >> "$GITHUB_OUTPUT"
+
+      - name: Create release PR
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          RELEASE_BRANCH: ${{ steps.branch.outputs.branch }}
+        run: |
+          gh pr create \
+            --base "$RELEASE_BRANCH" \
+            --head develop \
+            --title "Release candidate: $RELEASE_BRANCH" \
+            --body "Promove as alterações de develop para a branch de release."
