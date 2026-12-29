@@ -109,8 +109,6 @@ def test_validation_details_are_not_leaked_to_the_client(client, payload):
     assert "contract" not in response.text and "Weekly" not in response.text
 
 
-@pytest.mark.xfail(reason="Bytes que não são UTF-8 geram UnicodeDecodeError (não é JSONDecodeError) e hoje viram 500; "
-                          "deveria ser 400. Ao corrigir o server.py, remova este marcador.", strict=False)
 def test_non_utf8_body_should_return_400(client):
     assert post_json(client, b"\xff\xfe\x00").status_code == 400
 

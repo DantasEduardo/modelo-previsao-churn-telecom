@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 def initialize(fastapi_app: FastAPI) -> None:
     logger.info("Inicializando a API...")
     fastapi_app.state.inference = ModelAdapter.load()
+    fastapi_app.state.setup = True
     
 
 #----------------------------
@@ -95,6 +96,20 @@ async def predict(request: Request) -> Response:
         )
 
         return result
+
+    except UnicodeDecodeError:
+        logger.warning(
+            "Corpo da requisicao nao possui codificacao UTF-8 valida",
+            extra={
+                "request_id": request_id,
+                "event": "invalid_encoding",
+            },
+        )
+
+        return Response(
+            content="Codificacao UTF-8 invalida",
+            status_code=400,
+        )
 
     except json.JSONDecodeError:
         return Response(

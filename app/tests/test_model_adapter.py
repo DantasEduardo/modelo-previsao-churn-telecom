@@ -1,3 +1,4 @@
+import warnings
 from pathlib import Path
 
 import joblib
@@ -11,6 +12,28 @@ from payloads import valid_payload
 
 REAL_ARTIFACT = Path(__file__).resolve().parents[1] / "model.joblib"
 FRAME = pd.DataFrame([valid_payload()])
+
+
+# variáveis numéricas do contrato e dois valores extremos de cada uma (usados para detectar variável ignorada pelo modelo)
+NUMERIC_PROBES = {"tenure_months": (0.0, 72.0), "monthly_charges": (20.0, 118.0), "total_charges": (0.0, 8000.0)}
+
+
+def assert_predicts_without_sklearn_warnings(adapter):
+    """Um aviso do scikit-learn na inferência indica problema no artefato (ex.: 'Skipping features without any observed values')."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        adapter.predict(FRAME)
+
+
+def assert_every_numeric_feature_changes_the_prediction(adapter):
+    """Se variar uma variável do contrato de 0 ao extremo não altera a probabilidade, o modelo a está ignorando."""
+    ignored = []
+    for field, (low, high) in NUMERIC_PROBES.items():
+        p_low = adapter.predict(FRAME.assign(**{field: low}))["churn_probability"]
+        p_high = adapter.predict(FRAME.assign(**{field: high}))["churn_probability"]
+        if abs(p_high - p_low) < 1e-9:
+            ignored.append(field)
+    assert not ignored, f"O modelo ignora variáveis do contrato da API: {ignored}"
 
 
 class FakeModel:
@@ -164,3 +187,26 @@ def test_real_artifact_scores_a_valid_customer(monkeypatch):
     result = ModelAdapter.load().predict(FRAME)
     assert result["prediction"] in (0, 1)
     assert 0.0 <= result["churn_probability"] <= 1.0
+
+
+# ------------------------------------------------------------------------------------------ detectores de artefato quebrado
+def test_detectors_accept_a_healthy_pipeline(model_env):
+    """Valida os próprios detectores: um pipeline saudável não gera falso positivo."""
+    adapter = ModelAdapter.load()
+    assert_predicts_without_sklearn_warnings(adapter)
+    assert_every_numeric_feature_changes_the_prediction(adapter)
+
+
+@pytest.mark.skipif(not REAL_ARTIFACT.is_file(), reason="app/model.joblib não encontrado; teste com o artefato real ignorado")
+def test_real_artifact_predicts_without_sklearn_warnings(monkeypatch):
+    """ATENÇÃO: falha com um modelo treinado com uma variável inteiramente nula (o imputer a descarta e avisa)."""
+    monkeypatch.setenv("SM_MODEL_DIR", str(REAL_ARTIFACT.parent)); monkeypatch.delenv("MODEL_FILENAME", raising=False)
+    assert_predicts_without_sklearn_warnings(ModelAdapter.load())
+
+
+@pytest.mark.skipif(not REAL_ARTIFACT.is_file(), reason="app/model.joblib não encontrado; teste com o artefato real ignorado")
+def test_real_artifact_uses_every_numeric_feature_of_the_contract(monkeypatch):
+    """ATENÇÃO: falha se o modelo ignora alguma variável numérica da API (ex.: total_charges treinada toda nula)."""
+    monkeypatch.setenv("SM_MODEL_DIR", str(REAL_ARTIFACT.parent)); monkeypatch.delenv("MODEL_FILENAME", raising=False)
+    assert_every_numeric_feature_changes_the_prediction(ModelAdapter.load())
+
