@@ -42,6 +42,7 @@ data:
     forbidden_feature_patterns: [churn, cltv]   # bloqueia colunas com cara de vazamento (churn_score, churn_reason, cltv...)
 
 model:
+  version: "1.0.0"
   type: logistic_regression
   params:
     C: 0.3974

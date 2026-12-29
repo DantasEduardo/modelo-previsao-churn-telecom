@@ -108,6 +108,7 @@ def run(cfg: TrainConfig, local_data: str | None = None, dry_run: bool = False, 
     model_path = out_dir / "model.joblib"
     joblib.dump(final_model, model_path)
     meta = {
+        "version": cfg.model.version,
         "status": "rejected" if failed else "approved", "gates_failed": failed, "run_id": run_id, "model_name": model_name,
         "model_type": cfg.model.type, "model_params": cfg.model.params, "numeric_transform": cfg.model.numeric_transform,
         "features": {"numeric": cfg.data.numeric, "categorical": cfg.data.categorical}, "target": cfg.data.target_column,
