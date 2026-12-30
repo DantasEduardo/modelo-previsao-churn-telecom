@@ -1,163 +1,166 @@
-# Treino de modelos de churn: Glue → S3 → SageMaker, via GitHub Actions
+# Treinamento Configurável — `training_model/`
 
-Um único comando treina, avalia e registra qualquer modelo descrito em um YAML:
+Este componente implementa uma rotina de treinamento e avaliação de modelos de churn configurada por YAML. O objetivo é transformar a configuração experimental escolhida em uma execução reproduzível, gerar artefatos locais e, quando habilitado e aprovado, enviar o pacote ao Amazon S3 e registrar um recurso **Model** no SageMaker.
 
+A rotina é separada dos notebooks: ela não executa as células exploratórias nem reproduz automaticamente todas as buscas históricas. O YAML é a interface de configuração para dados, features, família/hiperparâmetros, avaliação e destino AWS.
+
+## Estrutura
+
+```text
+training_model/
+├── train.py                 # CLI e orquestração do treino
+├── config_train.yaml        # configuração padrão
+├── exemplos/
+│   ├── lr_splines.yaml
+│   ├── mlp.yaml
+│   └── random_forest.yaml
+├── src/
+│   ├── config.py            # parsing/validação do YAML e overrides
+│   ├── data.py              # leitura e preparação de X/y
+│   ├── models.py            # construção do pipeline de ML
+│   ├── evaluation.py        # CV, métricas e quality gates
+│   └── aws_io.py            # empacotamento, upload S3 e registro SageMaker
+├── artifacts/               # diretório de saída criado em runtime
+└── requirements.txt
 ```
-Glue Catalog (tabela) ──Athena──▶ pandas ──▶ split + CV + teste ──▶ quality gates ──▶ model.tar.gz no S3 ──▶ SageMaker Model
-                                                                         │ reprovou: exit 2, nada vai para a AWS
-```
 
-## 1. Estrutura
+## Fluxo de execução
 
-```
-configs/train/            lr_splines.yaml · random_forest.yaml · mlp.yaml   (um YAML por modelo)
-src/churn_model/          config.py · data.py · models.py · evaluation.py · aws_io.py · train.py
-tests/                    40 testes (sem AWS; clientes boto3 simulados)
-.github/workflows/train.yml
-requirements-train.txt · pytest.ini
-```
+1. Lê e valida o YAML; chaves desconhecidas e configurações inválidas são rejeitadas.
+2. Define seeds de Python/NumPy e cria um identificador de execução.
+3. Lê dados localmente (`--local-data`) ou a partir de uma fonte Glue configurada.
+4. Prepara features e alvo e aplica verificações de quantidade mínima de linhas e padrões de atributos proibidos.
+5. Divide os dados em treino/teste de forma estratificada.
+6. Opcionalmente executa validação cruzada no conjunto de treino.
+7. Ajusta o pipeline e avalia o conjunto de teste.
+8. Executa quality gates. Se algum gate reprovar, grava os relatórios e encerra com código 2, sem enviar artefatos à AWS.
+9. Se aprovado, em `--dry-run` ou com AWS desabilitada, mantém os artefatos localmente.
+10. Caso contrário, empacota o modelo e metadados, envia o pacote/relatórios ao S3 e, se configurado, cria um recurso Model no SageMaker.
 
-## 2. Uso
+## Pré-requisitos e instalação
+
+- Python 3.12 recomendado.
+- Dependências listadas em `requirements.txt`.
+- Para leitura remota, permissões de leitura no Glue/S3 e, se aplicável, execução de Athena e acesso ao bucket de resultados.
+- Para publicação, permissões de upload no bucket e de criação de Model no SageMaker, além de role de execução e imagem de inferência válidas.
+
+A partir desta pasta:
 
 ```bash
-pip install -r requirements-train.txt
-export PYTHONPATH=src
-
-# desenvolvimento: dados locais, sem AWS (colunas são normalizadas para snake_case, como o Athena as expõe)
-python -m churn_model.train --config configs/train/lr_splines.yaml --local-data data/telco_customer_churn.xlsx --dry-run
-
-# sobrescrever um parâmetro sem editar o YAML
-python -m churn_model.train --config configs/train/mlp.yaml --set model.params.alpha=0.1 --dry-run
-
-# produção (lê do Glue, grava no S3, cria o Model no SageMaker): normalmente via GitHub Actions
-python -m churn_model.train --config configs/train/lr_splines.yaml
-
+cd training_model
+python -m pip install -r requirements.txt
 ```
 
-**Códigos de saída:** `0` sucesso · `1` erro de configuração ou execução · `2` reprovado nos quality gates (nada é enviado à AWS).
+## Executar localmente
 
-## 3. Referência do YAML
+O arquivo padrão é `config_train.yaml`. Para executar o treino usando um arquivo local:
 
-| Seção | Chaves principais | Observação |
+```bash
+python train.py \
+  --config config_train.yaml \
+  --local-data ../data/telco_customer_churn.xlsx \
+  --dry-run
+```
+
+`--dry-run` executa leitura, preparação, treino e avaliação, mas não envia os artefatos à AWS. O diretório configurado em `run.output_dir` (padrão `artifacts/`) é criado automaticamente.
+
+Para visualizar os parâmetros disponíveis:
+
+```bash
+python train.py --help
+```
+
+## Configurações de exemplo
+
+| YAML | Modelo | Observação |
 |---|---|---|
-| `run` | `name`, `seed`, `output_dir` | `name` prefixa os nomes no S3 e no SageMaker (minúsculas, números, hífens) |
-| `data.source` | `database`, `table`, `method` (`athena` ou `s3_parquet`), `athena.workgroup`, `athena.output_location`, `where`, `limit` | `athena` respeita partições e permissões; `s3_parquet` lê o Parquet direto do S3 e não aceita `where` |
-| `data.target` | `column`, `positive_values` | aceita `1`, `"Yes"` etc. |
-| `data.features` | `numeric`, `categorical` | lista **explícita**: o que não está aqui nunca entra no modelo |
-| `data.guards` | `min_rows`, `forbidden_feature_patterns` | bloqueia colunas com `churn` ou `cltv` no nome (ex.: `churn_score`, `churn_reason`) |
-| `model` | `type`, `params`, `preprocessing.numeric` | `type`: `logistic_regression`, `random_forest`, `mlp`, `hist_gradient_boosting` ou `custom` |
-| `model.preprocessing.numeric` | `transform` (`passthrough`, `standard`, `quantile`, `spline`), `impute`, `spline`, `quantile` | |
-| `evaluation` | `cv.{enabled,n_splits,n_repeats}`, `recall_floor`, `gates`, `refit_on_all_data` | `gates` aceitos: `min_roc_auc`, `min_average_precision`, `min_precision_at_recall`, `max_ece`, `max_brier` |
-| `aws` | `enabled`, `region`, `s3.{bucket,prefix,sse,kms_key_id}`, `sagemaker.{register,role_arn,image_uri,environment,tags}` | valores `"${VARIAVEL}"` vêm do ambiente (variáveis do GitHub) |
-| `package` | `extra_files` | arquivos extras dentro do `model.tar.gz` (ex.: script de inferência) |
+| `exemplos/lr_splines.yaml` | Regressão Logística com splines | Configuração explícita do candidato LR splines. |
+| `exemplos/mlp.yaml` | `MLPClassifier` | MLP com normalização por quantis e arquitetura configurada no arquivo. |
+| `exemplos/random_forest.yaml` | Random Forest | Configuração de referência para Random Forest. |
 
-Chaves desconhecidas são rejeitadas, então um erro de digitação falha na hora.
+Exemplo de execução do YAML de MLP sem publicar na AWS:
 
-## 4. Como adicionar mais modelos
-
-**Sem tocar no código:** use `type: custom` com qualquer classificador scikit-learn compatível (precisa de `predict_proba`).
-
-```yaml
-model:
-  type: custom
-  class_path: sklearn.ensemble:ExtraTreesClassifier
-  params: {n_estimators: 300, min_samples_leaf: 8}
+```bash
+python train.py --config exemplos/mlp.yaml \
+  --local-data ../data/telco_customer_churn.xlsx \
+  --dry-run
 ```
 
-**Registrando um nome novo:** em `models.py`:
+### Sobrescritas via CLI
 
-```python
-@register_model("extra_trees")
-def _extra_trees(params, seed):
-    return ExtraTreesClassifier(**{"random_state": seed, **params})
+O argumento `--set` aceita caminho de chave e valor em YAML e pode ser repetido:
+
+```bash
+python train.py \
+  --config exemplos/lr_splines.yaml \
+  --set model.params.C=0.5 \
+  --set evaluation.cv.n_splits=3 \
+  --local-data ../data/telco_customer_churn.xlsx \
+  --dry-run
 ```
 
-Para classes próprias (`custom`), o módulo precisa estar instalado também no ambiente de **inferência**, pois o `joblib` grava a referência à classe.
+Use overrides com cautela e registre-os junto dos resultados para manter rastreabilidade.
 
-## 5. Pré-requisitos na AWS
+## Dados e features
 
-1. **Tabela no Glue Catalog** com as colunas do YAML. Os nomes em `data.features` são os da **tabela** (o Athena usa minúsculas com `_`: `tenure_months`, `monthly_charges` ...). Ajuste `database`, `table` e os nomes ao schema real.
-2. **Athena:** um *workgroup* e um local de resultados no S3 (`ATHENA_OUTPUT_LOCATION`).
-3. **Bucket S3 dos modelos** (`MODEL_BUCKET`). O código grava `s3://<bucket>/<prefix>/<modelo>/<run_id>/model.tar.gz` mais `metrics.json`, `metadata.json` e `config.resolved.yaml`, com criptografia (`AES256` ou KMS).
-4. **Papel de execução do SageMaker** (`SAGEMAKER_ROLE_ARN`): lê o bucket do modelo e baixa a imagem do ECR.
-5. **Imagem de inferência** (`INFERENCE_IMAGE_URI`). **Atenção à versão do scikit-learn:** o `model.joblib` é um pickle e só carrega com versão compatível. O `metadata.json` registra as versões do treino; use a mesma na imagem de inferência. Fixe as versões em um `requirements` congelado depois da primeira execução.
-6. **Papel do GitHub Actions via OIDC** (sem chaves de acesso guardadas no GitHub).
+A configuração padrão utiliza a tabela Glue `telco_customer_churn.tb_telco_customer_churn_sot`, com método `s3_parquet`. As configurações de exemplo mostram também leitura via Athena. Para execução local, `--local-data` aceita arquivos CSV, Parquet ou XLSX conforme a implementação de leitura.
 
-### Política de confiança (OIDC)
 
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Principal": {"Federated": "arn:aws:iam::<CONTA>:oidc-provider/token.actions.githubusercontent.com"},
-    "Action": "sts:AssumeRoleWithWebIdentity",
-    "Condition": {
-      "StringEquals": {"token.actions.githubusercontent.com:aud": "sts.amazonaws.com"},
-      "StringLike": {"token.actions.githubusercontent.com:sub": "repo:<ORG>/<REPO>:environment:ml-training"}
-    }
-  }]
-}
-```
+## Avaliação e quality gates
 
-Como o job declara `environment: ml-training`, o `sub` do token é `repo:<ORG>/<REPO>:environment:ml-training` (e não `ref:refs/heads/main`). Se remover o `environment` do workflow, troque o `sub`.
+A avaliação calcula métricas de ranking e calibração. Na configuração padrão, os parâmetros incluem:
 
-### Permissões mínimas sugeridas (ajuste recursos e valide no seu ambiente)
+| Parâmetro | Valor padrão |
+|---|---:|
+| Test size | 20% |
+| CV | 5 folds, 1 repetição, habilitada |
+| Recall floor | 0,80 |
+| ROC-AUC mínimo | 0,80 |
+| Average Precision mínima | 0,60 |
+| ECE máximo | 0,05 |
+| Refit em todos os dados | `false` |
 
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {"Sid": "GlueRead", "Effect": "Allow",
-     "Action": ["glue:GetTable", "glue:GetDatabase", "glue:GetPartitions"],
-     "Resource": ["arn:aws:glue:<REGIAO>:<CONTA>:catalog", "arn:aws:glue:<REGIAO>:<CONTA>:database/<DATABASE>", "arn:aws:glue:<REGIAO>:<CONTA>:table/<DATABASE>/<TABELA>"]},
-    {"Sid": "AthenaQuery", "Effect": "Allow",
-     "Action": ["athena:StartQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup"],
-     "Resource": "arn:aws:athena:<REGIAO>:<CONTA>:workgroup/<WORKGROUP>"},
-    {"Sid": "S3DataRead", "Effect": "Allow",
-     "Action": ["s3:GetObject", "s3:ListBucket", "s3:GetBucketLocation"],
-     "Resource": ["arn:aws:s3:::<BUCKET_DOS_DADOS>", "arn:aws:s3:::<BUCKET_DOS_DADOS>/*"]},
-    {"Sid": "S3AthenaResultsAndModels", "Effect": "Allow",
-     "Action": ["s3:GetObject", "s3:PutObject", "s3:ListBucket", "s3:GetBucketLocation", "s3:AbortMultipartUpload"],
-     "Resource": ["arn:aws:s3:::<BUCKET_RESULTADOS_ATHENA>", "arn:aws:s3:::<BUCKET_RESULTADOS_ATHENA>/*", "arn:aws:s3:::<BUCKET_DOS_MODELOS>", "arn:aws:s3:::<BUCKET_DOS_MODELOS>/*"]},
-    {"Sid": "SageMakerModel", "Effect": "Allow",
-     "Action": ["sagemaker:CreateModel", "sagemaker:AddTags"],
-     "Resource": "arn:aws:sagemaker:<REGIAO>:<CONTA>:model/churn-telecom-*"},
-    {"Sid": "PassRole", "Effect": "Allow", "Action": "iam:PassRole",
-     "Resource": "arn:aws:iam::<CONTA>:role/<PAPEL_DE_EXECUCAO_SAGEMAKER>",
-     "Condition": {"StringEquals": {"iam:PassedToService": "sagemaker.amazonaws.com"}}}
-  ]
-}
-```
+Se qualquer gate falhar, o treino grava os resultados e retorna **código de saída 2**. A integração com AWS não é executada nessa condição. Código 1 indica erro de configuração/execução; código 0 indica execução concluída.
 
-Se a tabela usa **Lake Formation**, conceda também as permissões de dados lá. Se usar KMS, inclua `kms:GenerateDataKey` e `kms:Decrypt` na chave.
+Os thresholds são parâmetros de governança e devem ser justificados para o caso de uso. Não representam uma aprovação universal para produção.
 
-## 6. Configuração no GitHub
+## Artefatos locais
 
-**Settings → Secrets and variables → Actions → Variables:** `AWS_REGION`, `AWS_ROLE_TO_ASSUME`, `MODEL_BUCKET`, `ATHENA_OUTPUT_LOCATION`, `SAGEMAKER_ROLE_ARN`, `INFERENCE_IMAGE_URI`. **Settings → Environments:** crie `ml-training` (opcionalmente com aprovação manual). Nenhum *secret* é necessário.
+Cada execução cria uma subpasta por `run_id` dentro de `run.output_dir`, contendo, conforme a execução:
 
-**Execução:** Actions → *Treinar e registrar modelo* → *Run workflow* → escolha o YAML (e, se quiser, `dry_run` ou sobrescritas). O workflow roda os testes, assume o papel por OIDC, treina e publica `metrics.json`, `metadata.json` e `config.resolved.yaml` como artefatos, e escreve um resumo na página da execução. As entradas do workflow passam por variáveis de ambiente e por validação do caminho (`configs/*.yaml`), não são interpoladas direto no *shell*.
-
-## 7. Contrato de entrada do modelo treinado
-
-O pipeline treinado espera exatamente as colunas de `data.features` **com os nomes da tabela** (por exemplo `tenure_months`, não `Tenure Months`, como nos notebooks). A API de inferência deve usar esses nomes. `total_charges` ausente ou em branco é tratado pelo próprio pipeline.
-
-## 8. O que foi testado e o que não foi
-
-| Verificado | Como |
+| Arquivo | Conteúdo |
 |---|---|
-| Validação do YAML, fábrica de modelos, leitura/limpeza de dados, métricas, gates, empacotamento, chamadas a S3 e SageMaker (com clientes simulados), fluxo completo, códigos de saída | 40 testes (`unittest`; o `pytest` os executa, mas **não foi rodado aqui**) |
-| Reprodução dos notebooks com os dados reais (`--local-data`, `--dry-run`) | LR splines: AUC 0,8537 e AP 0,6734 no teste (notebook: 0,8538 e 0,6739). RF: 0,8565 e 0,6711. MLP: 0,8506 e 0,6717 (idêntico ao notebook) |
+| `model.joblib` | Pipeline/modelo serializado. |
+| `metrics.json` | Métricas de teste e resumo de CV. |
+| `metadata.json` | Tipo/versão do modelo, features, parâmetros, dados, métricas, status, ambiente e informações de registro quando existentes. |
+| `config.resolved.yaml` | Configuração final após overrides. |
+| `model.tar.gz` | Pacote para SageMaker, criado no fluxo de publicação AWS. |
 
-| **Não verificado** | Observação |
-|---|---|
-| Leitura real do Glue/Athena, upload real no S3, `CreateModel` real no SageMaker | só com clientes simulados; teste com `--dry-run` e depois com uma execução real |
-| Execução do workflow no GitHub Actions e a política IAM/OIDC acima | revise e valide no seu ambiente |
-| Compatibilidade do `model.joblib` com a imagem de inferência | depende das versões; confira o `metadata.json` |
-| Compatibilidade de versões do `awswrangler` com o pandas instalado | congele as versões depois do primeiro sucesso |
+O `metadata.json` inclui status `approved` ou `rejected`, lista de gates reprovados, métricas e informações do ambiente. O workflow de promoção espera um relatório `artifacts/model-evaluation.json` com campos de aprovação e referências AWS; verifique se o comando de treino configurado no GitHub Actions gera esse contrato no caminho esperado.
 
-## 9. Decisões e limites
+## Integração AWS
 
-- Os **quality gates** do YAML (AUC ≥ 0,80, AP ≥ 0,60, ECE ≤ 0,05) são **exemplos** calibrados nos experimentos; ajuste ao seu critério.
-- O `metadata.json` guarda o **limiar out-of-fold** para o recall alvo (`operating_point_oof`), útil para a API, mas ele deve ser tratado como estimativa.
-- Dados e artefatos não são versionados no Git: `data/` e `artifacts/` devem ficar no `.gitignore`.
+Quando `aws.enabled` estiver ativo e os gates forem aprovados, o fluxo:
+
+1. cria um `model.tar.gz` com `model.joblib`, `metadata.json` e eventuais arquivos extras;
+2. envia o pacote e relatórios ao bucket configurado;
+3. opcionalmente chama `CreateModel` no SageMaker, apontando para a imagem ECR e para o pacote no S3.
+
+**Importante:** criar um recurso SageMaker Model não cria um Endpoint, não configura autoscaling e não publica automaticamente uma API acessível. A imagem de inferência deve ser compatível com as versões de bibliotecas usadas para serializar/carregar o modelo. O adaptador da API procura `model.joblib` no diretório de modelo.
+
+As configurações de exemplo usam placeholders de ambiente para valores como região, bucket, role, URI de imagem e destino de resultados Athena. Configure-os no ambiente/CI antes de uma execução remota. Não publique ARNs, credenciais ou valores de conta em repositórios públicos sem avaliar a exposição.
+
+## Uso no GitHub Actions
+
+O workflow `promotion.yml` executa treino e avaliação em uma PR de release para `main`. Ele depende da variável `TRAIN_COMMAND` e de credenciais AWS configuradas nos secrets/variables do repositório. O workflow valida a existência de `artifacts/model-evaluation.json`, exige `approved: true` e campos `training_job_name` e `model_s3_uri`.
+
+A CLI atual grava seus arquivos sob `run.output_dir/<run_id>/` e a integração SageMaker cria um recurso Model, não um Training Job. Portanto, o comando/adapter de CI precisa produzir explicitamente o contrato esperado pelo workflow, ou o workflow precisa ser alinhado aos artefatos reais da CLI antes de ser considerado operacional. Esta documentação registra a diferença para evitar assumir uma integração que o código não implementa automaticamente.
+
+## Cuidados
+
+- Não use o conjunto de teste repetidamente para selecionar hiperparâmetros.
+- Registre versões, seeds, parâmetros, fonte dos dados e commit.
+- Verifique a compatibilidade de versões entre treinamento e inferência.
+- Avalie validação temporal, calibração e desempenho por grupo antes de uso operacional.
+- Não interprete probabilidade como efeito causal de retenção.
+- Revise custos e permissões AWS antes de habilitar publicação.
