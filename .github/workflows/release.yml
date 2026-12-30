@@ -71,8 +71,8 @@ jobs:
         id: docker
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: Dockerfile
+          context: ./app
+          file: ./app/Dockerfile
           push: true
           tags: |
             ${{ steps.image.outputs.image_uri }}:sha-${{ github.event.pull_request.merge_commit_sha }}
