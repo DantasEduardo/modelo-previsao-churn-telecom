@@ -1,0 +1,106 @@
+
+name: Release - Build and Publish ECR
+
+on:
+  pull_request:
+    types:
+      - closed
+    branches:
+      - "release/**"
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: release-${{ github.event.pull_request.base.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and push Docker image
+    if: >-
+      ${{
+        github.event.pull_request.merged == true &&
+        github.event.pull_request.head.ref == 'develop'
+      }}
+    runs-on: ubuntu-latest
+
+    outputs:
+      image_uri: ${{ steps.image.outputs.image_uri }}
+      image_digest: ${{ steps.docker.outputs.digest }}
+
+    steps:
+      - name: Checkout release
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Resolve ECR image URI
+        id: image
+        env:
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          AWS_REGION_CONFIG: ${{ vars.AWS_REGION || 'us-east-1' }}
+        run: |
+          if [ -z "$ECR_REPOSITORY" ]; then
+            echo "::error::Configure ECR_REPOSITORY."
+            exit 1
+          fi
+
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+
+          REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION_CONFIG}.amazonaws.com"
+
+          echo "image_uri=${REGISTRY}/${ECR_REPOSITORY}" >> "$GITHUB_OUTPUT"
+
+      - name: Login to ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        id: docker
+        uses: docker/build-push-action@v6
+        with:
+          context: ./app
+          file: ./app/Dockerfile
+          push: true
+          tags: |
+            ${{ steps.image.outputs.image_uri }}:sha-${{ github.event.pull_request.merge_commit_sha }}
+            ${{ steps.image.outputs.image_uri }}:${{ github.event.pull_request.base.ref }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.event.pull_request.merge_commit_sha }}
+
+  create-main-pr:
+    name: Create PR to main
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Create promotion PR
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          RELEASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+          IMAGE_URI: ${{ needs.build.outputs.image_uri }}
+          IMAGE_DIGEST: ${{ needs.build.outputs.image_digest }}
+        run: |
+          gh pr create \
+            --base main \
+            --head "$RELEASE_BRANCH" \
+            --title "Promote $RELEASE_BRANCH to main" \
+            --body "## Release candidate
+
+          - Branch: $RELEASE_BRANCH
+          - Image: $IMAGE_URI
+          - Digest: $IMAGE_DIGEST
+
+          O treinamento e a avaliação do modelo serão executados antes do merge."
