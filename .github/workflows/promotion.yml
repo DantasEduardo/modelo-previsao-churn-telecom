@@ -70,6 +70,52 @@ jobs:
       - name: Verify AWS identity
         run: aws sts get-caller-identity
 
+      - name: Resolve and validate ECR inference image
+        id: inference-image
+        env:
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          AWS_REGION_CONFIG: ${{ vars.AWS_REGION || 'us-east-1' }}
+          RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$ECR_REPOSITORY" ]]; then
+            echo "::error::Configure ECR_REPOSITORY."
+            exit 1
+          fi
+
+          # Utiliza a mesma normalização realizada no release.yml.
+          DOCKER_TAG="${RELEASE_BRANCH//\//-}"
+
+          echo "Release branch: $RELEASE_BRANCH"
+          echo "Docker tag: $DOCKER_TAG"
+
+          # Recupera o digest da imagem publicada no ECR.
+          IMAGE_DIGEST=$(aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageTag=${DOCKER_TAG}" \
+            --query 'imageDetails[0].imageDigest' \
+            --output text \
+            --region "$AWS_REGION_CONFIG")
+
+          if [[ -z "$IMAGE_DIGEST" || "$IMAGE_DIGEST" == "None" ]]; then
+            echo "::error::Image tag $DOCKER_TAG was not found in ECR."
+            exit 1
+          fi
+
+          ACCOUNT_ID=$(aws sts get-caller-identity \
+            --query Account \
+            --output text)
+
+          REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION_CONFIG}.amazonaws.com"
+
+          # Usa o digest em vez de uma tag mutável.
+          IMAGE_URI="${REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST}"
+
+          echo "image_uri=${IMAGE_URI}" >> "$GITHUB_OUTPUT"
+
+          echo "Resolved inference image: ${IMAGE_URI}"
+
       # --------------------------------------------------
       # Model training and registration
       # --------------------------------------------------
