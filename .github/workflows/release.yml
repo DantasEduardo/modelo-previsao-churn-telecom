@@ -79,12 +79,51 @@ jobs:
         with:
           context: ./app
           file: ./app/Dockerfile
-          push: true
+
+          # SageMaker utilizará imagem x86_64.
+          platforms: linux/amd64
+
+          # Desabilita os atestados que podem gerar OCI image index.
+          provenance: false
+          sbom: false
+
+          # Força o formato Docker V2, necessário para o SageMaker.
+          outputs: type=image,push=true,oci-mediatypes=false
+
           tags: |
             ${{ steps.image.outputs.image_uri }}:sha-${{ github.event.pull_request.merge_commit_sha }}
             ${{ steps.image.outputs.image_uri }}:${{ steps.docker-tag.outputs.tag }}
+
           labels: |
             org.opencontainers.image.revision=${{ github.event.pull_request.merge_commit_sha }}
+
+      - name: Validate ECR manifest media type
+        env:
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          RELEASE_TAG: ${{ steps.docker-tag.outputs.tag }}
+          AWS_REGION_CONFIG: ${{ vars.AWS_REGION || 'us-east-1' }}
+        run: |
+          set -euo pipefail
+
+          MEDIA_TYPE=$(aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageTag=$RELEASE_TAG" \
+            --query 'imageDetails[0].imageManifestMediaType' \
+            --output text \
+            --region "$AWS_REGION_CONFIG")
+
+          echo "ECR manifest media type: $MEDIA_TYPE"
+
+          EXPECTED="application/vnd.docker.distribution.manifest.v2+json"
+
+          if [[ "$MEDIA_TYPE" != "$EXPECTED" ]]; then
+            echo "::error::Invalid image manifest for SageMaker."
+            echo "::error::Expected: $EXPECTED"
+            echo "::error::Received: $MEDIA_TYPE"
+            exit 1
+          fi
+
+          echo "Image manifest compatible with SageMaker."
 
   create-main-pr:
     name: Create PR to main
