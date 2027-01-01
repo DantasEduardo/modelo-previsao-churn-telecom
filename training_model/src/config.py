@@ -224,6 +224,7 @@ def parse_config(raw: dict) -> TrainConfig:
     m = _dict(raw.get("model"), "model")
     _check_keys("model", m, {"version", "type", "params", "class_path", "preprocessing"})
     mtype = str(m.get("type", "")).strip()
+    mversion = str(m.get("version", "None")).strip()
     if not mtype:
         raise ConfigError("model.type e obrigatorio.")
     if mtype == "custom" and not m.get("class_path"):
@@ -233,11 +234,11 @@ def parse_config(raw: dict) -> TrainConfig:
     transform = pre.get("transform", "standard")
     if transform not in NUMERIC_TRANSFORMS:
         raise ConfigError(f"model.preprocessing.numeric.transform deve ser um de {sorted(NUMERIC_TRANSFORMS)}.")
-    base = ModelCfg(type=mtype)
+    base = ModelCfg(type=mtype, version=mversion)
     impute = {**base.impute, **_dict(pre.get("impute"), "impute")}
     if impute["strategy"] not in IMPUTE_STRATEGIES:
         raise ConfigError(f"impute.strategy deve ser um de {sorted(IMPUTE_STRATEGIES)}.")
-    model = ModelCfg(type=mtype, params=_dict(m.get("params"), "model.params"), class_path=m.get("class_path"),
+    model = ModelCfg(versrio= mversion, type=mtype, params=_dict(m.get("params"), "model.params"), class_path=m.get("class_path"),
                      numeric_transform=transform, impute=impute,
                      spline={**base.spline, **_dict(pre.get("spline"), "spline")},
                      quantile={**base.quantile, **_dict(pre.get("quantile"), "quantile")})
