@@ -124,8 +124,9 @@ jobs:
         env:
           RELEASE_COMMIT: ${{ github.event.pull_request.head.sha }}
           RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
+          SAGEMAKER_IMAGE_URI: ${{ steps.inference-image.outputs.image_uri }}
         run: |
-          python train.py --config config_train.yaml
+          python train.py --config config_train.yaml --set "aws.sagemaker.image_uri='${SAGEMAKER_IMAGE_URI}'"
 
       # --------------------------------------------------
       # Validate training metadata
