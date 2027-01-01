@@ -1,4 +1,3 @@
-
 name: Release - Build and Publish ECR
 
 on:
@@ -56,7 +55,6 @@ jobs:
           fi
 
           ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-
           REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION_CONFIG}.amazonaws.com"
 
           echo "image_uri=${REGISTRY}/${ECR_REPOSITORY}" >> "$GITHUB_OUTPUT"
@@ -67,6 +65,14 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
+      - name: Generate Docker tag
+        id: docker-tag
+        env:
+          RELEASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+        run: |
+          DOCKER_TAG="${RELEASE_BRANCH//\//-}"
+          echo "tag=${DOCKER_TAG}" >> "$GITHUB_OUTPUT"
+
       - name: Build and push image
         id: docker
         uses: docker/build-push-action@v6
@@ -76,7 +82,7 @@ jobs:
           push: true
           tags: |
             ${{ steps.image.outputs.image_uri }}:sha-${{ github.event.pull_request.merge_commit_sha }}
-            ${{ steps.image.outputs.image_uri }}:${{ github.event.pull_request.base.ref }}
+            ${{ steps.image.outputs.image_uri }}:${{ steps.docker-tag.outputs.tag }}
           labels: |
             org.opencontainers.image.revision=${{ github.event.pull_request.merge_commit_sha }}
 
