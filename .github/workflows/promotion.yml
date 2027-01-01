@@ -122,6 +122,8 @@ jobs:
       - name: Train model
         working-directory: training_model
         env:
+          GIT_SHA: ${{ github.event.pull_request.head.sha }}
+          GIT_REF: ${{ github.event.pull_request.head.ref }}
           RELEASE_COMMIT: ${{ github.event.pull_request.head.sha }}
           RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
           SAGEMAKER_IMAGE_URI: ${{ steps.inference-image.outputs.image_uri }}

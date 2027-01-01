@@ -117,6 +117,9 @@ def run(cfg: TrainConfig, local_data: str | None = None, dry_run: bool = False, 
         "created_at": datetime.now(timezone.utc).isoformat(),
         "github_run_url": (f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
                            if os.environ.get("GITHUB_RUN_ID") else None),
+        "git_sha": os.environ.get("GITHUB_SHA"),
+        "git_ref": os.environ.get("GITHUB_REF"),
+        "git_ref_name": os.environ.get("GITHUB_REF_NAME"),
         "environment": {"python": platform.python_version(), "scikit-learn": sklearn.__version__, "numpy": np.__version__,
                         "pandas": pd.__version__, "joblib": joblib.__version__},
     }
