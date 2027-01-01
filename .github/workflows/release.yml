@@ -92,21 +92,34 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout release branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+
       - name: Create promotion PR
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_BRANCH: ${{ github.event.pull_request.base.ref }}
           IMAGE_URI: ${{ needs.build.outputs.image_uri }}
           IMAGE_DIGEST: ${{ needs.build.outputs.image_digest }}
         run: |
-          gh pr create \
-            --base main \
-            --head "$RELEASE_BRANCH" \
-            --title "Promote $RELEASE_BRANCH to main" \
-            --body "## Release candidate
+          BODY="$(cat <<EOF
+          ## Release candidate
 
           - Branch: $RELEASE_BRANCH
           - Image: $IMAGE_URI
           - Digest: $IMAGE_DIGEST
 
-          O treinamento e a avaliação do modelo serão executados antes do merge."
+          O treinamento e a avaliação do modelo serão executados antes do merge.
+          EOF
+          )"
+
+          gh pr create \
+            --repo "$GH_REPO" \
+            --base main \
+            --head "$RELEASE_BRANCH" \
+            --title "Promote $RELEASE_BRANCH to main" \
+            --body "$BODY"
