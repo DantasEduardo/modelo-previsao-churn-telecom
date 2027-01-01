@@ -1,0 +1,46 @@
+
+name: Main - Tag Production Release
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+
+concurrency:
+  group: main-production-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Create production tag
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Create production tag
+        run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
+          DATE="$(date -u +'%Y%m%d')"
+
+          TAG="prod-${DATE}-${SHORT_SHA}"
+
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "Tag already exists."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git tag -a "$TAG" "$GITHUB_SHA" \
+            -m "Production release $TAG"
+
+          git push origin "$TAG"
