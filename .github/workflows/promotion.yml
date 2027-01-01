@@ -1,0 +1,310 @@
+
+name: Promotion - Train and Evaluate Model
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: model-training-${{ github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+jobs:
+  train-and-evaluate:
+    name: Train and evaluate candidate model
+
+    if: >-
+      ${{
+        startsWith(github.event.pull_request.head.ref, 'release/')
+      }}
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      # --------------------------------------------------
+      # Checkout
+      # --------------------------------------------------
+      - name: Checkout release candidate
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      # --------------------------------------------------
+      # Python environment
+      # --------------------------------------------------
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: training_model/requirements.txt
+
+      - name: Install dependencies
+        working-directory: training_model
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # --------------------------------------------------
+      # AWS authentication
+      # --------------------------------------------------
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
+
+      - name: Verify AWS identity
+        run: aws sts get-caller-identity
+
+      - name: Resolve and validate ECR inference image
+        id: inference-image
+        env:
+          ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+          AWS_REGION_CONFIG: ${{ vars.AWS_REGION || 'us-east-1' }}
+          RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$ECR_REPOSITORY" ]]; then
+            echo "::error::Configure ECR_REPOSITORY."
+            exit 1
+          fi
+
+          # Utiliza a mesma normalização realizada no release.yml.
+          DOCKER_TAG="${RELEASE_BRANCH//\//-}"
+
+          echo "Release branch: $RELEASE_BRANCH"
+          echo "Docker tag: $DOCKER_TAG"
+
+          # Recupera o digest da imagem publicada no ECR.
+          IMAGE_DIGEST=$(aws ecr describe-images \
+            --repository-name "$ECR_REPOSITORY" \
+            --image-ids "imageTag=${DOCKER_TAG}" \
+            --query 'imageDetails[0].imageDigest' \
+            --output text \
+            --region "$AWS_REGION_CONFIG")
+
+          if [[ -z "$IMAGE_DIGEST" || "$IMAGE_DIGEST" == "None" ]]; then
+            echo "::error::Image tag $DOCKER_TAG was not found in ECR."
+            exit 1
+          fi
+
+          ACCOUNT_ID=$(aws sts get-caller-identity \
+            --query Account \
+            --output text)
+
+          REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION_CONFIG}.amazonaws.com"
+
+          # Usa o digest em vez de uma tag mutável.
+          IMAGE_URI="${REGISTRY}/${ECR_REPOSITORY}@${IMAGE_DIGEST}"
+
+          echo "image_uri=${IMAGE_URI}" >> "$GITHUB_OUTPUT"
+
+          echo "Resolved inference image: ${IMAGE_URI}"
+
+      # --------------------------------------------------
+      # Model training and registration
+      # --------------------------------------------------
+      - name: Train model
+        working-directory: training_model
+        env:
+          RELEASE_COMMIT: ${{ github.event.pull_request.head.sha }}
+          RELEASE_BRANCH: ${{ github.event.pull_request.head.ref }}
+          SAGEMAKER_IMAGE_URI: ${{ steps.inference-image.outputs.image_uri }}
+        run: |
+          python train.py --config config_train.yaml --set "aws.sagemaker.image_uri='${SAGEMAKER_IMAGE_URI}'"
+
+      # --------------------------------------------------
+      # Validate training metadata
+      # --------------------------------------------------
+      - name: Validate model metadata
+        id: validate
+        working-directory: training_model
+        run: |
+          python - <<'PY'
+          import json
+          import math
+          import os
+          import sys
+          from pathlib import Path
+
+          artifacts_root = Path("artifacts")
+
+          if not artifacts_root.is_dir():
+              raise SystemExit("Training artifacts directory not found.")
+
+          metadata_files = list(artifacts_root.glob("*/metadata.json"))
+
+          if not metadata_files:
+              raise SystemExit("No metadata.json found.")
+
+          # Localiza a execução mais recente.
+          metadata_path = max(
+              metadata_files,
+              key=lambda path: path.stat().st_mtime
+          )
+
+          run_dir = metadata_path.parent
+
+          print(f"Metadata: {metadata_path}")
+
+          with metadata_path.open(encoding="utf-8") as file:
+              metadata = json.load(file)
+
+          # --------------------------------------------------
+          # Validate approval status
+          # --------------------------------------------------
+          status = metadata.get("status")
+
+          if status != "approved":
+              failed = metadata.get("gates_failed", [])
+
+              print(f"Model status: {status}")
+              print(f"Failed gates: {failed}")
+
+              raise SystemExit("Model was not approved.")
+
+          gates_failed = metadata.get("gates_failed", [])
+
+          if gates_failed:
+              raise SystemExit(
+                  f"Model has failed quality gates: {gates_failed}"
+              )
+
+          # --------------------------------------------------
+          # Validate metrics
+          # --------------------------------------------------
+          metrics = metadata.get("metrics_test")
+
+          if not isinstance(metrics, dict):
+              raise SystemExit("Missing metrics_test in metadata.")
+
+          required_metrics = [
+              "roc_auc",
+              "average_precision",
+              "precision_at_recall",
+              "brier",
+              "ece",
+          ]
+
+          for metric in required_metrics:
+              value = metrics.get(metric)
+
+              if (
+                  not isinstance(value, (int, float))
+                  or isinstance(value, bool)
+                  or not math.isfinite(value)
+              ):
+                  raise SystemExit(
+                      f"Invalid or missing metric: {metric}"
+                  )
+
+          # --------------------------------------------------
+          # Validate model artifacts
+          # --------------------------------------------------
+          required_files = [
+              "model.joblib",
+              "metrics.json",
+              "config.resolved.yaml",
+              "model.tar.gz",
+          ]
+
+          missing_files = [
+              name for name in required_files
+              if not (run_dir / name).is_file()
+          ]
+
+          if missing_files:
+              raise SystemExit(
+                  f"Missing model artifacts: {missing_files}"
+              )
+
+          # --------------------------------------------------
+          # Validate AWS registration
+          # --------------------------------------------------
+          registration = metadata.get("registration")
+
+          if not isinstance(registration, dict):
+              raise SystemExit("Model registration metadata missing.")
+
+          model_s3_uri = registration.get("model_data_url")
+          sagemaker_model_name = registration.get("sagemaker_model_name")
+          sagemaker_model_arn = registration.get("sagemaker_model_arn")
+
+          if not model_s3_uri:
+              raise SystemExit("Model S3 URI not found.")
+
+          if not sagemaker_model_name or not sagemaker_model_arn:
+              raise SystemExit(
+                  "SageMaker Model registration is incomplete."
+              )
+
+          if not model_s3_uri.startswith("s3://"):
+              raise SystemExit("Invalid model S3 URI.")
+
+          # --------------------------------------------------
+          # GitHub outputs
+          # --------------------------------------------------
+          outputs = {
+              "artifact_dir": str(run_dir),
+              "model_s3_uri": model_s3_uri,
+              "model_name": metadata.get("model_name", ""),
+              "run_id": metadata.get("run_id", ""),
+              "sagemaker_model_name": sagemaker_model_name,
+          }
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as file:
+              for key, value in outputs.items():
+                  file.write(f"{key}={value}\n")
+
+          # --------------------------------------------------
+          # GitHub summary
+          # --------------------------------------------------
+          summary = [
+              "## Model evaluation",
+              "",
+              f"- **Status:** {status}",
+              f"- **Model:** {metadata.get('model_name')}",
+              f"- **Run ID:** {metadata.get('run_id')}",
+              f"- **SageMaker Model:** {sagemaker_model_name}",
+              f"- **S3 artifact:** `{model_s3_uri}`",
+              "",
+              "| Metric | Value |",
+              "|---|---:|",
+          ]
+
+          for metric in required_metrics:
+              summary.append(
+                  f"| {metric} | {metrics[metric]:.4f} |"
+              )
+
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as file:
+              file.write("\n".join(summary) + "\n")
+
+          print("Model successfully validated and approved.")
+          PY
+
+      # --------------------------------------------------
+      # Upload training artifacts
+      # --------------------------------------------------
+      - name: Upload model artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-${{ steps.validate.outputs.run_id }}
+          path: training_model/${{ steps.validate.outputs.artifact_dir }}
+          if-no-files-found: error
+          retention-days: 90
