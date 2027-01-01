@@ -1,0 +1,96 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Foundation resources for the Telco churn project (S3 data bucket and ECR repository).
+
+Parameters:
+  BucketName:
+    Type: String
+    Description: Globally unique S3 bucket name for the project's data.
+    MinLength: 3
+    MaxLength: 63
+    AllowedPattern: '^[a-z0-9][a-z0-9.-]*[a-z0-9]$'
+    ConstraintDescription: Use 3-63 lowercase letters, numbers, dots, or hyphens; start and end with a letter or number.
+
+  RepositoryName:
+    Type: String
+    Default: telco-customer-churn
+    Description: ECR repository name for the inference image.
+    AllowedPattern: '^[a-z0-9]+(?:[._-][a-z0-9]+)*$'
+
+Resources:
+  DataBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Ref BucketName
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        IgnorePublicAcls: true
+        BlockPublicPolicy: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      Tags:
+        - Key: Project
+          Value: telco-customer-churn
+        - Key: ManagedBy
+          Value: CloudFormation
+
+  DataBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref DataBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt DataBucket.Arn
+              - !Sub '${DataBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  InferenceRepository:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      RepositoryName: !Ref RepositoryName
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      ImageTagMutability: IMMUTABLE
+      EncryptionConfiguration:
+        EncryptionType: AES256
+      Tags:
+        - Key: Project
+          Value: telco-customer-churn
+        - Key: ManagedBy
+          Value: CloudFormation
+
+Outputs:
+  DataBucketName:
+    Description: Name of the S3 data bucket.
+    Value: !Ref DataBucket
+
+  DataBucketArn:
+    Description: ARN of the S3 data bucket.
+    Value: !GetAtt DataBucket.Arn
+
+  ECRRepositoryName:
+    Description: Name of the ECR repository.
+    Value: !Ref InferenceRepository
+
+  ECRRepositoryUri:
+    Description: URI of the ECR repository.
+    Value: !GetAtt InferenceRepository.RepositoryUri
