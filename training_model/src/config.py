@@ -221,7 +221,7 @@ def parse_config(raw: dict) -> TrainConfig:
 
     # ---- model
     m = _dict(raw.get("model"), "model")
-    _check_keys("model", m, {"type", "params", "class_path", "preprocessing"})
+    _check_keys("model", m, {"version", "type", "params", "class_path", "preprocessing"})
     mtype = str(m.get("type", "")).strip()
     if not mtype:
         raise ConfigError("model.type e obrigatorio.")
