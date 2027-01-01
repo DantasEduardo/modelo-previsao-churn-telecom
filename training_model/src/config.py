@@ -59,6 +59,7 @@ class DataCfg:
 
 @dataclass(frozen=True)
 class ModelCfg:
+    version: str
     type: str
     params: dict = field(default_factory=dict)
     class_path: str | None = None
