@@ -238,7 +238,7 @@ def parse_config(raw: dict) -> TrainConfig:
     impute = {**base.impute, **_dict(pre.get("impute"), "impute")}
     if impute["strategy"] not in IMPUTE_STRATEGIES:
         raise ConfigError(f"impute.strategy deve ser um de {sorted(IMPUTE_STRATEGIES)}.")
-    model = ModelCfg(versrio= mversion, type=mtype, params=_dict(m.get("params"), "model.params"), class_path=m.get("class_path"),
+    model = ModelCfg(versrion= mversion, type=mtype, params=_dict(m.get("params"), "model.params"), class_path=m.get("class_path"),
                      numeric_transform=transform, impute=impute,
                      spline={**base.spline, **_dict(pre.get("spline"), "spline")},
                      quantile={**base.quantile, **_dict(pre.get("quantile"), "quantile")})
