@@ -82,6 +82,7 @@ jobs:
         run: aws sts get-caller-identity
 
       - name: Execute IaC
+        working-directory: iac
         env:
           IAC_DEPLOY_COMMAND: ${{ vars.IAC_DEPLOY_COMMAND }}
         run: |
